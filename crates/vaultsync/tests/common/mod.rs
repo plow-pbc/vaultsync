@@ -195,9 +195,8 @@ impl Node {
 
     /// Waits until the daemon has committed every edit.
     pub fn committed(&self) {
-        let clean = || self.status()["pending"] == 0;
         assert!(
-            wait_until(10, clean),
+            wait_until(10, || self.status()["pending"] == 0),
             "{} kept uncommitted edits:\n{}",
             self.name,
             self.log_text()

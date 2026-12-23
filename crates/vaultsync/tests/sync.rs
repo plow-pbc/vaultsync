@@ -712,8 +712,7 @@ fn status_walks_more_packs_than_open_files() -> Result<(), Box<dyn std::error::E
     let dest = history_dir(&a.folder);
     let tree = source.head()?.peel_to_tree()?;
     let sig = git2::Signature::now("test", "test@example.com")?;
-    // Only the receiver's packs can satisfy the walk. Loose objects in the
-    // source would otherwise let it pass without opening any packs.
+    // Keep loose objects on the sender so the receiver must read the packs.
     let mut parent = None;
     for _ in 0..96 {
         let parents = parent.iter().collect::<Vec<_>>();
