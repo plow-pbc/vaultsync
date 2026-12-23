@@ -704,10 +704,6 @@ fn a_restarted_machine_s_edits_reach_its_peers_promptly() {
     );
 }
 
-fn status(n: &Node) -> serde_json::Value {
-    serde_json::from_str(&ok(&n.folder, &["status", "--json"])).unwrap()
-}
-
 #[test]
 fn status_walks_more_packs_than_open_files() -> Result<(), Box<dyn std::error::Error>> {
     let mesh = Mesh::new(2);
@@ -748,6 +744,7 @@ fn status_walks_more_packs_than_open_files() -> Result<(), Box<dyn std::error::E
         String::from_utf8_lossy(&out.stderr)
     );
     let status: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(status["head"], a.head().trim());
     assert_eq!(status["peers"][0]["unintegrated"], 96);
     Ok(())
 }
@@ -775,12 +772,13 @@ fn status_reports_fetched_edits_until_integrated() {
         error.contains("m1") && error.contains("unintegrated"),
         "{error}"
     );
-    assert!(status(a)["peers"][0]["unintegrated"].as_u64().unwrap() > 0);
+    a.committed(); // Local edits can be committed while incoming edits wait.
+    assert!(a.status()["peers"][0]["unintegrated"].as_u64().unwrap() > 0);
 
     // A stale ref behind HEAD has no incoming edits.
     git(&a.folder, &[&gd, "update-ref", &peer, "HEAD~1"]);
     ok(&a.folder, &["status"]);
-    assert_eq!(status(a)["peers"][0]["unintegrated"], 0);
+    assert_eq!(a.status()["peers"][0]["unintegrated"], 0);
 }
 
 #[test]
@@ -790,11 +788,11 @@ fn status_json_shows_each_peer_the_last_sync_and_conflicts() {
     mesh.nodes[1].write("from-m1.md", "hello\n");
     mesh.converged(20);
     assert!(
-        wait_until(10, || status(&mesh.nodes[0])["last_sync"].is_u64()),
+        wait_until(10, || mesh.nodes[0].status()["last_sync"].is_u64()),
         "{}",
-        status(&mesh.nodes[0])
+        mesh.nodes[0].status()
     );
-    let s = status(&mesh.nodes[0]);
+    let s = mesh.nodes[0].status();
     assert_eq!(s["running"], true, "{s}");
     assert_eq!(s["head"], mesh.nodes[0].head().trim());
     let peers = s["peers"].as_array().unwrap();
@@ -814,7 +812,7 @@ fn status_json_shows_each_peer_the_last_sync_and_conflicts() {
     mesh.nodes[0].write("accent.conflict-1234567é.md", "not a copy\n");
     mesh.nodes[0].committed();
     assert_eq!(
-        status(&mesh.nodes[0])["conflicts"],
+        mesh.nodes[0].status()["conflicts"],
         serde_json::json!(["clash.md", "photo.conflict-1a2b3c4d.png"])
     );
 }
