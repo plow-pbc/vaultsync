@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -32,7 +33,7 @@ enum Cmd {
         #[arg(long)]
         machine: Option<String>,
     },
-    /// Show the vault, this machine, and uncommitted changes.
+    /// Show local changes. Without --json, fail if fetched peer edits remain unintegrated.
     Status {
         /// As JSON, with peers, last sync and conflicts, for a front end.
         #[arg(long)]
@@ -133,6 +134,12 @@ pub fn run(args: &[String]) -> Result<String> {
 }
 
 fn dispatch(cli: Cli, out: &mut dyn Write) -> Result<()> {
+    // Each fetch adds a pack. Leave descriptors for sockets and other files.
+    // SAFETY: both entry points wait here before any engine thread uses libgit2.
+    static PACK_LIMIT: LazyLock<Result<(), git2::Error>> =
+        LazyLock::new(|| unsafe { git2::opts::set_mwindow_file_limit(32) });
+    PACK_LIMIT.as_ref()?;
+
     let open = || Vault::open(&cli.vault);
     match cli.command {
         Cmd::Init { folder, machine } => {
@@ -140,7 +147,22 @@ fn dispatch(cli: Cli, out: &mut dyn Write) -> Result<()> {
             config::track(vault.folder())?;
             write!(out, "{}", vault.status()?)?;
         }
-        Cmd::Status { json: false, .. } => write!(out, "{}", open()?.status()?)?,
+        Cmd::Status { json: false, .. } => {
+            let vault = open()?;
+            write!(out, "{}", vault.status()?)?;
+            let (_, peers) = vault.peer_edits(vault.node_id()?)?;
+            let mut behind = Vec::new();
+            for (id, name, count) in peers {
+                if count > 0 {
+                    behind.push(format!("{name} ({}): {count}", id.fmt_short()));
+                }
+            }
+            anyhow::ensure!(
+                behind.is_empty(),
+                "unintegrated edits from {}",
+                behind.join(", ")
+            );
+        }
         Cmd::Status { json: true, all } => {
             let value = if all {
                 // A vault moved or deleted since it was listed reports its

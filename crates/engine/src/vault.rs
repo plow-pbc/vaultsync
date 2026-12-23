@@ -30,6 +30,8 @@ const STALE_INDEX_LOCK: Duration = Duration::from_secs(60);
 /// `.git`, so editors and agents don't take the folder for a repository.
 pub const HISTORY: &str = ".vaultsync";
 
+type PeerEdits = (EndpointId, String, usize);
+
 /// A folder of notes with its history in [`HISTORY`] inside it.
 #[derive(Clone)]
 pub struct Vault {
@@ -735,6 +737,27 @@ impl Vault {
     /// Where the running daemon keeps what it knows about its peers.
     pub fn daemon_state(&self) -> Result<PathBuf> {
         self.state("daemon.json")
+    }
+
+    /// Fetched edits still absent locally. As in integrate, equivalent
+    /// histories with different merge commits count as caught up.
+    pub fn peer_edits(&self, me: EndpointId) -> Result<(Oid, Vec<PeerEdits>)> {
+        let repo = self.repo()?;
+        let head = self.head_id(&repo)?;
+        let mut peers = Vec::new();
+        for (id, name) in self
+            .members_at(&head.to_string())?
+            .active()
+            .filter(|(id, _)| **id != me)
+        {
+            let count = match repo.refname_to_id(&peer_ref(id)) {
+                Ok(tip) => edits_beyond(&repo, tip, head)?,
+                Err(e) if e.code() == ErrorCode::NotFound => 0,
+                Err(e) => return Err(e.into()),
+            };
+            peers.push((*id, name.clone(), count));
+        }
+        Ok((head, peers))
     }
 
     pub fn status(&self) -> Result<String> {

@@ -189,11 +189,14 @@ impl Node {
         }
     }
 
+    pub fn status(&self) -> serde_json::Value {
+        serde_json::from_str(&ok(&self.folder, &["status", "--json"])).unwrap()
+    }
+
     /// Waits until the daemon has committed every edit.
     pub fn committed(&self) {
-        let clean = || ok(&self.folder, &["status"]).contains("0 uncommitted changes");
         assert!(
-            wait_until(10, clean),
+            wait_until(10, || self.status()["pending"] == 0),
             "{} kept uncommitted edits:\n{}",
             self.name,
             self.log_text()
