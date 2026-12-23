@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -32,7 +33,7 @@ enum Cmd {
         #[arg(long)]
         machine: Option<String>,
     },
-    /// Show local changes and fail if fetched peer edits remain unintegrated.
+    /// Show local changes. Without --json, fail if fetched peer edits remain unintegrated.
     Status {
         /// As JSON, with peers, last sync and conflicts, for a front end.
         #[arg(long)]
@@ -133,6 +134,12 @@ pub fn run(args: &[String]) -> Result<String> {
 }
 
 fn dispatch(cli: Cli, out: &mut dyn Write) -> Result<()> {
+    // Each fetch adds a pack. Leave descriptors for sockets and other files.
+    // SAFETY: both entry points wait here before any engine thread uses libgit2.
+    static PACK_LIMIT: LazyLock<Result<(), git2::Error>> =
+        LazyLock::new(|| unsafe { git2::opts::set_mwindow_file_limit(32) });
+    PACK_LIMIT.as_ref()?;
+
     let open = || Vault::open(&cli.vault);
     match cli.command {
         Cmd::Init { folder, machine } => {
@@ -143,12 +150,9 @@ fn dispatch(cli: Cli, out: &mut dyn Write) -> Result<()> {
         Cmd::Status { json: false, .. } => {
             let vault = open()?;
             write!(out, "{}", vault.status()?)?;
-            let repo = vault.repo()?;
-            let head = repo.head()?.peel_to_commit()?.id();
-            let me = vault.node_id()?;
+            let (_, peers) = vault.peer_edits(vault.node_id()?)?;
             let mut behind = Vec::new();
-            for (id, name) in vault.members()?.active().filter(|(id, _)| **id != me) {
-                let count = Vault::unintegrated(&repo, head, id)?;
+            for (id, name, count) in peers {
                 if count > 0 {
                     behind.push(format!("{name} ({}): {count}", id.fmt_short()));
                 }

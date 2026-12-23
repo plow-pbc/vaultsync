@@ -30,6 +30,8 @@ const STALE_INDEX_LOCK: Duration = Duration::from_secs(60);
 /// `.git`, so editors and agents don't take the folder for a repository.
 pub const HISTORY: &str = ".vaultsync";
 
+type PeerEdits = (EndpointId, String, usize);
+
 /// A folder of notes with its history in [`HISTORY`] inside it.
 #[derive(Clone)]
 pub struct Vault {
@@ -739,16 +741,23 @@ impl Vault {
 
     /// Fetched edits still absent locally. As in integrate, equivalent
     /// histories with different merge commits count as caught up.
-    pub(crate) fn unintegrated(repo: &Repository, head: Oid, peer: &EndpointId) -> Result<usize> {
-        let tip = match repo.refname_to_id(&peer_ref(peer)) {
-            Ok(id) => id,
-            Err(e) if e.code() == ErrorCode::NotFound => return Ok(0),
-            Err(e) => return Err(e.into()),
-        };
-        if tip == head || repo.graph_descendant_of(head, tip)? {
-            return Ok(0);
+    pub fn peer_edits(&self, me: EndpointId) -> Result<(Oid, Vec<PeerEdits>)> {
+        let repo = self.repo()?;
+        let head = self.head_id(&repo)?;
+        let mut peers = Vec::new();
+        for (id, name) in self
+            .members_at(&head.to_string())?
+            .active()
+            .filter(|(id, _)| **id != me)
+        {
+            let count = match repo.refname_to_id(&peer_ref(id)) {
+                Ok(tip) => edits_beyond(&repo, tip, head)?,
+                Err(e) if e.code() == ErrorCode::NotFound => 0,
+                Err(e) => return Err(e.into()),
+            };
+            peers.push((*id, name.clone(), count));
         }
-        edits_beyond(repo, tip, head)
+        Ok((head, peers))
     }
 
     pub fn status(&self) -> Result<String> {

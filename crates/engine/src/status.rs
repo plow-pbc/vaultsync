@@ -56,23 +56,20 @@ pub fn json(vault: &Vault) -> Result<Value> {
     let (seen, updated) = Seen::load(vault)?;
     let fresh = |t: u64| now().saturating_sub(t) <= ONLINE.as_secs();
     let me = vault.node_id()?;
-    let repo = vault.repo()?;
-    let head = repo.head()?.peel_to_commit()?.id();
-    let peers: Vec<Value> = vault
-        .members()?
-        .active()
-        .filter(|(id, _)| **id != me)
-        .map(|(id, name)| {
+    let (head, edits) = vault.peer_edits(me)?;
+    let peers: Vec<Value> = edits
+        .into_iter()
+        .map(|(id, name, count)| {
             let last_seen = seen.peers.get(&id.to_string()).copied();
-            Ok(json!({
-                "unintegrated": Vault::unintegrated(&repo, head, id)?,
+            json!({
+                "unintegrated": count,
                 "id": id.to_string(),
                 "name": name,
                 "online": last_seen.is_some_and(fresh),
                 "last_seen": last_seen,
-            }))
+            })
         })
-        .collect::<Result<_>>()?;
+        .collect();
     Ok(json!({
         "folder": vault.folder(),
         "machine": vault.machine_name()?,

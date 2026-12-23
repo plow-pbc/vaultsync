@@ -704,6 +704,54 @@ fn a_restarted_machine_s_edits_reach_its_peers_promptly() {
     );
 }
 
+fn status(n: &Node) -> serde_json::Value {
+    serde_json::from_str(&ok(&n.folder, &["status", "--json"])).unwrap()
+}
+
+#[test]
+fn status_walks_more_packs_than_open_files() -> Result<(), Box<dyn std::error::Error>> {
+    let mesh = Mesh::new(2);
+    let (a, b) = (&mesh.nodes[0], &mesh.nodes[1]);
+    let source = git2::Repository::open_bare(history_dir(&b.folder))?;
+    let dest = history_dir(&a.folder);
+    let tree = source.head()?.peel_to_tree()?;
+    let sig = git2::Signature::now("test", "test@example.com")?;
+    // Only the receiver's packs can satisfy the walk. Loose objects in the
+    // source would otherwise let it pass without opening any packs.
+    let mut parent = None;
+    for _ in 0..96 {
+        let parents = parent.iter().collect::<Vec<_>>();
+        let id = source.commit(None, &sig, &sig, "edit", &tree, &parents)?;
+        let mut pack = source.packbuilder()?;
+        pack.insert_commit(id)?;
+        pack.write(&dest.join("objects/pack"), 0)?;
+        parent = Some(source.find_commit(id)?);
+    }
+    git2::Repository::open_bare(dest)?.reference(
+        &format!("refs/vaultsync/peers/{}", b.id),
+        parent.expect("peer tip").id(),
+        true,
+        "fetched",
+    )?;
+
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            r#"ulimit -n 64 && exec "$0" status --json"#,
+            env!("CARGO_BIN_EXE_vaultsync"),
+        ])
+        .current_dir(&a.folder)
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let status: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(status["peers"][0]["unintegrated"], 96);
+    Ok(())
+}
+
 #[test]
 fn status_reports_fetched_edits_until_integrated() {
     let mesh = Mesh::new(2);
@@ -727,15 +775,12 @@ fn status_reports_fetched_edits_until_integrated() {
         error.contains("m1") && error.contains("unintegrated"),
         "{error}"
     );
-    let status = || {
-        serde_json::from_str::<serde_json::Value>(&ok(&a.folder, &["status", "--json"])).unwrap()
-    };
-    assert!(status()["peers"][0]["unintegrated"].as_u64().unwrap() > 0);
+    assert!(status(a)["peers"][0]["unintegrated"].as_u64().unwrap() > 0);
 
     // A stale ref behind HEAD has no incoming edits.
     git(&a.folder, &[&gd, "update-ref", &peer, "HEAD~1"]);
     ok(&a.folder, &["status"]);
-    assert_eq!(status()["peers"][0]["unintegrated"], 0);
+    assert_eq!(status(a)["peers"][0]["unintegrated"], 0);
 }
 
 #[test]
@@ -744,9 +789,6 @@ fn status_json_shows_each_peer_the_last_sync_and_conflicts() {
     mesh.start_all();
     mesh.nodes[1].write("from-m1.md", "hello\n");
     mesh.converged(20);
-    let status = |n: &Node| -> serde_json::Value {
-        serde_json::from_str(&ok(&n.folder, &["status", "--json"])).unwrap()
-    };
     assert!(
         wait_until(10, || status(&mesh.nodes[0])["last_sync"].is_u64()),
         "{}",
