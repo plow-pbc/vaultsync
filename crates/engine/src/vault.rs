@@ -737,6 +737,20 @@ impl Vault {
         self.state("daemon.json")
     }
 
+    /// Fetched edits still absent locally. As in integrate, equivalent
+    /// histories with different merge commits count as caught up.
+    pub(crate) fn unintegrated(repo: &Repository, head: Oid, peer: &EndpointId) -> Result<usize> {
+        let tip = match repo.refname_to_id(&peer_ref(peer)) {
+            Ok(id) => id,
+            Err(e) if e.code() == ErrorCode::NotFound => return Ok(0),
+            Err(e) => return Err(e.into()),
+        };
+        if tip == head || repo.graph_descendant_of(head, tip)? {
+            return Ok(0);
+        }
+        edits_beyond(repo, tip, head)
+    }
+
     pub fn status(&self) -> Result<String> {
         let count = self.pending()?;
         let repo = self.repo()?;

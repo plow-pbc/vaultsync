@@ -32,7 +32,7 @@ enum Cmd {
         #[arg(long)]
         machine: Option<String>,
     },
-    /// Show the vault, this machine, and uncommitted changes.
+    /// Show local changes and fail if fetched peer edits remain unintegrated.
     Status {
         /// As JSON, with peers, last sync and conflicts, for a front end.
         #[arg(long)]
@@ -140,7 +140,25 @@ fn dispatch(cli: Cli, out: &mut dyn Write) -> Result<()> {
             config::track(vault.folder())?;
             write!(out, "{}", vault.status()?)?;
         }
-        Cmd::Status { json: false, .. } => write!(out, "{}", open()?.status()?)?,
+        Cmd::Status { json: false, .. } => {
+            let vault = open()?;
+            write!(out, "{}", vault.status()?)?;
+            let repo = vault.repo()?;
+            let head = repo.head()?.peel_to_commit()?.id();
+            let me = vault.node_id()?;
+            let mut behind = Vec::new();
+            for (id, name) in vault.members()?.active().filter(|(id, _)| **id != me) {
+                let count = Vault::unintegrated(&repo, head, id)?;
+                if count > 0 {
+                    behind.push(format!("{name} ({}): {count}", id.fmt_short()));
+                }
+            }
+            anyhow::ensure!(
+                behind.is_empty(),
+                "unintegrated edits from {}",
+                behind.join(", ")
+            );
+        }
         Cmd::Status { json: true, all } => {
             let value = if all {
                 // A vault moved or deleted since it was listed reports its

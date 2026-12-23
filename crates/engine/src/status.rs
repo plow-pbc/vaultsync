@@ -56,25 +56,28 @@ pub fn json(vault: &Vault) -> Result<Value> {
     let (seen, updated) = Seen::load(vault)?;
     let fresh = |t: u64| now().saturating_sub(t) <= ONLINE.as_secs();
     let me = vault.node_id()?;
+    let repo = vault.repo()?;
+    let head = repo.head()?.peel_to_commit()?.id();
     let peers: Vec<Value> = vault
         .members()?
         .active()
         .filter(|(id, _)| **id != me)
         .map(|(id, name)| {
             let last_seen = seen.peers.get(&id.to_string()).copied();
-            json!({
+            Ok(json!({
+                "unintegrated": Vault::unintegrated(&repo, head, id)?,
                 "id": id.to_string(),
                 "name": name,
                 "online": last_seen.is_some_and(fresh),
                 "last_seen": last_seen,
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(json!({
         "folder": vault.folder(),
         "machine": vault.machine_name()?,
         "node": me.to_string(),
-        "head": vault.head()?,
+        "head": head.to_string(),
         "pending": vault.pending()?,
         "running": updated.is_some_and(fresh),
         // False until the engine has first run this vault (just added).

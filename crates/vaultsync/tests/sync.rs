@@ -705,6 +705,40 @@ fn a_restarted_machine_s_edits_reach_its_peers_promptly() {
 }
 
 #[test]
+fn status_reports_fetched_edits_until_integrated() {
+    let mesh = Mesh::new(2);
+    let (a, b) = (&mesh.nodes[0], &mesh.nodes[1]);
+    let gd = format!("--git-dir={}", history_dir(&a.folder).display());
+    let peer = format!("refs/vaultsync/peers/{}", b.id);
+    ok(&a.folder, &["status"]);
+    git(
+        &a.folder,
+        &[
+            &gd,
+            "fetch",
+            history_dir(&b.folder).to_str().unwrap(),
+            &format!("HEAD:{peer}"),
+        ],
+    );
+    let out = common::vaultsync(&a.folder, &["status"]);
+    assert!(!out.status.success());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("m1") && error.contains("unintegrated"),
+        "{error}"
+    );
+    let status = || {
+        serde_json::from_str::<serde_json::Value>(&ok(&a.folder, &["status", "--json"])).unwrap()
+    };
+    assert!(status()["peers"][0]["unintegrated"].as_u64().unwrap() > 0);
+
+    // A stale ref behind HEAD has no incoming edits.
+    git(&a.folder, &[&gd, "update-ref", &peer, "HEAD~1"]);
+    ok(&a.folder, &["status"]);
+    assert_eq!(status()["peers"][0]["unintegrated"], 0);
+}
+
+#[test]
 fn status_json_shows_each_peer_the_last_sync_and_conflicts() {
     let mut mesh = Mesh::new(2);
     mesh.start_all();
