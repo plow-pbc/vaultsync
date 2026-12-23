@@ -8,5 +8,6 @@ mod join;
 pub mod members;
 pub mod merge;
 mod net;
+mod packs;
 mod status;
 mod vault;

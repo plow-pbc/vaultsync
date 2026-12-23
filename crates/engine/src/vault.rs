@@ -926,11 +926,19 @@ impl Vault {
         imported
     }
 
+    pub fn compact(&self) -> Result<()> {
+        let _lock = self.lock()?;
+        crate::packs::compact(&self.git_dir.join("objects/pack"))
+    }
+
     /// Stores a peer's head from its pack.
     pub fn receive(&self, peer: &EndpointId, pack: &Path) -> Result<()> {
         let tip = self.import(pack)?;
         self.repo()?
             .reference(&peer_ref(peer), tip, true, "fetched")?;
+        if let Err(e) = self.compact() {
+            eprintln!("could not consolidate packs: {e:#}");
+        }
         Ok(())
     }
 
@@ -1122,4 +1130,37 @@ fn crash_if_hooked(name: &str) {
     if hooked(name) {
         std::process::exit(9);
     }
+}
+
+#[test]
+fn repeated_fetches_bound_packs_and_keep_every_revision() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let sender = Vault::init(&dir.path().join("sender"), Some("sender".into()))?;
+    let receiver = Vault::init(&dir.path().join("receiver"), Some("receiver".into()))?;
+    let peer = sender.node_id()?;
+    let mut heads = Vec::new();
+    for i in 0..100 {
+        fs::write(sender.folder().join("note"), i.to_string())?;
+        sender.commit_pending()?;
+        let head = sender.head()?;
+        let path = receiver.incoming(&peer)?;
+        fs::write(
+            &path,
+            sender.pack(&head, heads.last().map_or(&[], std::slice::from_ref))?,
+        )?;
+        receiver.receive(&peer, &path)?;
+        heads.push(head);
+    }
+    let packs = fs::read_dir(receiver.history().join("objects/pack"))?
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "pack"))
+        .count();
+    assert!(packs <= 64, "{packs} packs");
+    let repo = receiver.repo()?;
+    for (i, head) in heads.iter().enumerate() {
+        let tree = repo.find_commit(Oid::from_str(head)?)?.tree()?;
+        let blob = repo.find_blob(tree.get_name("note").unwrap().id())?;
+        assert_eq!(blob.content(), i.to_string().as_bytes());
+    }
+    Ok(())
 }

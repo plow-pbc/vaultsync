@@ -3484,6 +3484,7 @@ dependencies = [
  "notify-debouncer-mini",
  "rand",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

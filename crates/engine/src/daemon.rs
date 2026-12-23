@@ -96,6 +96,9 @@ async fn daemon(vault: Vault, opts: Opts) -> Result<()> {
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
     }
+    if let Err(e) = blocking(&vault, Vault::compact).await {
+        eprintln!("could not consolidate packs: {e:#}");
+    }
     let net = Net::bind(vault.secret_key()?, opts.addr_dir.as_deref()).await?;
     let (events, mut rx) = mpsc::unbounded_channel();
 
